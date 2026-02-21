@@ -1,24 +1,19 @@
 'use client'
+
 import { useState } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { UserButton } from '@clerk/nextjs'
 import { useUserStore } from '@/store'
 import type { UserResource } from '@clerk/types'
+import { Composer } from '@/components/feed/Composer'
+import { FeedItem } from '@/components/feed/FeedItem'
+import { useCommunityStore } from '@/store/community'
+import { NotificationBell } from '@/components/Notifications';
 
 // ─────────────────────────────────────────────────────────────────────────────
-// MOCK DATA — every section marked TODO: replace with real Supabase fetch
+// MOCK DATA — replace with real Supabase fetch later
 // ─────────────────────────────────────────────────────────────────────────────
-
-// TODO: fetch from supabase → community_posts table, order by created_at desc
-const FEED = [
-  { id:'1', type:'win',       user:'Kofi A.',  init:'K', col:'lime', time:'2m ago',  text:"Just deployed my first portfolio! Took 3 weeks but I did it 🎉",   project:'portfolio-v1', likes:14 },
-  { id:'2', type:'question',  user:'Sara J.',  init:'S', col:'blue', time:'8m ago',  text:"Why won't my flexbox items center vertically? I've tried everything", code:'display: flex;\njustify-content: center;', likes:3, answers:4 },
-  { id:'3', type:'build',     user:'James O.', init:'J', col:'pink', time:'15m ago', text:'Finished the to-do app challenge from lesson 6!', project:'todo-app', likes:8 },
-  { id:'4', type:'milestone', user:'Amara K.', init:'A', col:'lime', time:'22m ago', text:'Hit 500 XP and a 7-day streak! 🔥', likes:21 },
-  { id:'5', type:'question',  user:'Liam T.',  init:'L', col:'blue', time:'34m ago', text:"What's actually the difference between let and const in practice?", likes:6, answers:9 },
-  { id:'6', type:'build',     user:'Nadia R.', init:'N', col:'pink', time:'1h ago',  text:'Weather app is live! First time using a real API 🌤️', project:'weather-now', likes:19 },
-]
 
 // TODO: fetch from supabase → user_profiles where last_seen > now() - interval '10 minutes'
 const ONLINE = [
@@ -79,12 +74,6 @@ const AV: Record<string, string> = {
   blue: 'bg-blue-vc/15 border-blue-vc/25 text-blue-vc',
   pink: 'bg-pink-vc/15 border-pink-vc/25 text-pink-vc',
 }
-const TAG: Record<string, { label:string; style:string; icon:string }> = {
-  win:       { label:'Win',       icon:'🏆', style:'text-lime    bg-lime/10    border-lime/20'      },
-  question:  { label:'Question',  icon:'❓', style:'text-blue-vc bg-blue-vc/10 border-blue-vc/20'  },
-  build:     { label:'Build',     icon:'🚀', style:'text-pink-vc bg-pink-vc/10 border-pink-vc/20'  },
-  milestone: { label:'Milestone', icon:'⭐', style:'text-lime    bg-lime/10    border-lime/20'      },
-}
 
 const NAV = [
   { id:'feed',      icon:'🏠', label:'Home'      },
@@ -97,18 +86,13 @@ const NAV = [
 interface Props { user: UserResource | null }
 
 export default function DashboardLayout({ user }: Props) {
-  const [tab, setTab]           = useState('feed')
-  const [liked, setLiked]       = useState<Set<string>>(new Set())
-  const [postText, setPostText] = useState('')
-  const [postType, setPostType] = useState<'win'|'question'|'build'>('win')
+  const [tab, setTab] = useState('feed')
   const router  = useRouter()
   const { xp, streak } = useUserStore()
+  const feed = useCommunityStore(s => s.feed)
   const firstName = user?.firstName || 'there'
   const level     = Math.floor(xp / 200) + 1
   const xpToNext  = 200 - (xp % 200)
-
-  const toggleLike = (id: string) =>
-    setLiked(p => { const n = new Set(p); n.has(id) ? n.delete(id) : n.add(id); return n })
 
   // ── Shared: Avatar pill
   const Av = ({ init, col, size = 8 }: { init:string; col:string; size?:number }) => (
@@ -180,14 +164,20 @@ export default function DashboardLayout({ user }: Props) {
       {/* ── MAIN ────────────────────────────────────────────────────────────── */}
       <main className="flex-1 overflow-y-auto min-w-0">
         <div className="h-14 border-b border-white/[0.07] px-6 flex items-center justify-between sticky top-0 bg-bg/90 backdrop-blur-xl z-10">
-          <h1 className="font-syne font-extrabold text-lg">
-            {tab === 'feed' ? `Hey ${firstName} 👋` : NAV.find(n => n.id === tab)?.label}
-          </h1>
-          <button onClick={() => router.push('/editor')}
-            className="bg-lime text-bg font-syne font-bold text-sm px-4 py-1.5 rounded-full hover:shadow-[0_0_20px_rgba(198,241,53,0.2)] transition-all">
-            + New project
-          </button>
-        </div>
+  <h1 className="font-syne font-extrabold text-lg">
+    {tab === 'feed' ? `Hey ${firstName} 👋` : NAV.find(n => n.id === tab)?.label}
+  </h1>
+  
+  
+  <div className="flex items-center gap-4">
+    <NotificationBell />
+    <button onClick={() => router.push('/editor')}
+      className="bg-lime text-bg font-syne font-bold text-sm px-4 py-1.5 rounded-full hover:shadow-[0_0_20px_rgba(198,241,53,0.2)] transition-all">
+      + New project
+    </button>
+  </div>
+</div>
+
 
         <div className="p-6 max-w-7xl mx-auto">
 
@@ -220,77 +210,11 @@ export default function DashboardLayout({ user }: Props) {
                   </div>
                 </div>
 
-                {/* Post composer */}
-                <div className="bg-card border border-white/[0.07] rounded-2xl p-4">
-                  <div className="flex gap-3 mb-3">
-                    <div className="w-8 h-8 rounded-full bg-lime/15 border border-lime/25 text-lime flex items-center justify-center font-bold text-xs flex-shrink-0">
-                      {firstName[0]?.toUpperCase()}
-                    </div>
-                    <textarea value={postText} onChange={e => setPostText(e.target.value)}
-                      placeholder="Share a win, ask a question, or show what you built..."
-                      rows={2}
-                      className="flex-1 bg-white/[0.03] border border-white/[0.07] rounded-xl px-3 py-2 font-mono text-sm text-white placeholder:text-muted outline-none focus:border-lime/30 resize-none transition-all" />
-                  </div>
-                  <div className="flex items-center justify-between">
-                    <div className="flex gap-2">
-                      {(['win','question','build'] as const).map(t => (
-                        <button key={t} onClick={() => setPostType(t)}
-                          className={`font-mono text-xs px-3 py-1 rounded-full border capitalize transition-all ${
-                            postType === t ? TAG[t].style + ' border-current' : 'border-white/[0.07] text-muted hover:border-white/20'
-                          }`}>
-                          {TAG[t].icon} {t}
-                        </button>
-                      ))}
-                    </div>
-                    <button disabled={!postText.trim()}
-                      className="bg-lime text-bg font-syne font-bold text-xs px-4 py-1.5 rounded-full disabled:opacity-30 hover:shadow-[0_0_15px_rgba(198,241,53,0.2)] transition-all">
-                      Post
-                    </button>
-                  </div>
-                </div>
-
-                {/* Community feed */}
-                {FEED.map(item => {
-                  const tag = TAG[item.type]
-                  const isLiked = liked.has(item.id)
-                  return (
-                    <div key={item.id} className="bg-card border border-white/[0.07] rounded-2xl p-5 hover:border-white/[0.12] transition-all">
-                      <div className="flex items-start gap-3">
-                        <Av init={item.init} col={item.col} size={9} />
-                        <div className="flex-1 min-w-0">
-                          <div className="flex items-center gap-2 flex-wrap mb-2">
-                            <span className="font-syne font-bold text-sm">{item.user}</span>
-                            <span className={`font-mono text-xs px-2 py-0.5 rounded-full border ${tag.style}`}>{tag.icon} {tag.label}</span>
-                            <span className="font-mono text-xs text-muted ml-auto">{item.time}</span>
-                          </div>
-                          <p className="font-mono text-sm text-muted2 leading-relaxed mb-3">{item.text}</p>
-                          {'code' in item && item.code && (
-                            <pre className="bg-black/40 border border-white/[0.07] rounded-xl px-4 py-3 font-mono text-xs text-lime mb-3 overflow-x-auto">{item.code}</pre>
-                          )}
-                          {'project' in item && item.project && (
-                            <div className="inline-flex items-center gap-2 bg-white/[0.03] border border-white/[0.07] rounded-lg px-3 py-1.5 font-mono text-xs text-muted2 mb-3">
-                              <span>📁</span>{item.project}<span className="text-lime">↗</span>
-                            </div>
-                          )}
-                          <div className="flex items-center gap-4">
-                            <button onClick={() => toggleLike(item.id)}
-                              className={`flex items-center gap-1.5 font-mono text-xs transition-colors ${isLiked ? 'text-lime' : 'text-muted hover:text-white'}`}>
-                              {isLiked ? '❤️' : '🤍'} {item.likes + (isLiked ? 1 : 0)}
-                            </button>
-                            {'answers' in item && (
-                              <button className="flex items-center gap-1.5 font-mono text-xs text-muted hover:text-white transition-colors">
-                                💬 {item.answers} answers
-                              </button>
-                            )}
-                            <button className="font-mono text-xs text-muted hover:text-lime transition-colors ml-auto">
-                              Reply →
-                            </button>
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                  )
-                })}
+                {/* Real Community Feed */}
+                <Composer />
+                {feed.map(item => (
+                  <FeedItem key={item.id} item={item} />
+                ))}
               </div>
 
               {/* RIGHT — sidebar */}
@@ -368,6 +292,7 @@ export default function DashboardLayout({ user }: Props) {
           {tab === 'learn' && (
             <div className="max-w-3xl space-y-6">
               {/* Path header */}
+              
               <div className="bg-gradient-to-r from-lime/10 to-transparent border border-lime/20 rounded-2xl p-6">
                 <div className="font-mono text-xs text-lime uppercase tracking-widest mb-2">Current path</div>
                 <div className="flex items-center gap-4 mb-4">
@@ -507,14 +432,18 @@ export default function DashboardLayout({ user }: Props) {
                     <span className="w-1.5 h-1.5 rounded-full bg-lime animate-pulse" />Live
                   </div>
                 </div>
-                {FEED.slice(0,4).map(item => (
+                {feed.slice(0,4).map(item => (
                   <div key={item.id} className="flex items-center gap-3 px-5 py-3 border-b border-white/[0.05] last:border-0 hover:bg-white/[0.02] transition-all">
-                    <Av init={item.init} col={item.col} size={7} />
-                    <div className="flex-1 min-w-0 font-mono text-xs">
-                      <span className="font-bold text-white">{item.user}</span>
-                      <span className="text-muted"> · {item.text.slice(0,55)}{item.text.length>55?'...':''}</span>
+                    <div className="w-7 h-7 rounded-full bg-lime/15 border border-lime/25 text-lime flex items-center justify-center font-bold text-xs flex-shrink-0">
+                      {item.user.name[0]}
                     </div>
-                    <div className="font-mono text-xs text-muted flex-shrink-0">{item.time}</div>
+                    <div className="flex-1 min-w-0 font-mono text-xs">
+                      <span className="font-bold text-white">{item.user.name}</span>
+                      <span className="text-muted"> · {item.content.slice(0,55)}{item.content.length>55?'...':''}</span>
+                    </div>
+                    <div className="font-mono text-xs text-muted flex-shrink-0">
+                      {new Date(item.timestamp).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}
+                    </div>
                   </div>
                 ))}
               </div>

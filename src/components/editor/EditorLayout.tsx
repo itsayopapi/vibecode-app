@@ -1,464 +1,792 @@
-'use client'
-import { useState, useRef, useCallback, useEffect } from 'react'
-import dynamic from 'next/dynamic'
-import Link from 'next/link'
-import { useEditorStore, useKodiStore } from '@/store'
-import { LANGUAGE_NAMES } from '@/lib/utils'
-import KodiPanel from '@/components/kodi/KodiPanel'
+'use client';
 
-// Monaco must be dynamically imported — never rendered server-side
-const MonacoEditor = dynamic(() => import('@monaco-editor/react'), {
-  ssr: false,
-  loading: () => (
-    <div className="flex-1 flex items-center justify-center bg-[#1e1e1e]">
-      <div className="flex items-center gap-2 font-mono text-xs text-muted">
-        <span className="w-4 h-4 border-2 border-lime border-t-transparent rounded-full animate-spin" />
-        Loading editor...
-      </div>
-    </div>
-  ),
-})
+import { useState, useEffect, useRef, useCallback } from 'react';
+import { useRouter } from 'next/navigation';
+import { useUserStore } from '@/store';
+import { VibeMeter } from '@/components/editor/VibeMeter';
+import { useVibeTracking } from '@/hooks/useVibeTracking';
+import { getVibeResponse } from '@/lib/vibeDetector';
+import { TypingVisualizer } from '@/components/editor/TypingVisualizer';
+import { VibeHistory } from '@/components/editor/VibeHistory';
+import { HumanHelpModal } from '@/components/editor/HumanHelpModal';
+import { cn } from '@/lib/utils';
+import { 
+  MenuIcon, 
+  PlayIcon, 
+  MessageSquareIcon, 
+  MoonIcon,
+  SunIcon,
+  Maximize2Icon,
+  Minimize2Icon,
+  XIcon,
+  FileCodeIcon,
+  FileTypeIcon,
+  FileJsonIcon,
+  FileTextIcon,
+  LayoutIcon,
+  TerminalIcon,
+  EyeIcon,
+  UsersIcon,
+  BarChart3Icon
+} from 'lucide-react';
+import Editor from '@monaco-editor/react';
 
-// ─────────────────────────────────────────────────────────────────────────────
-// LESSON PANEL — shown when coming from a lesson (e.g. /editor?lesson=3)
-// This is what makes the IDE feel like a learning environment, not just a sandbox
-// ─────────────────────────────────────────────────────────────────────────────
-const CURRENT_LESSON = {
-  n: 3,
-  title: 'Build a to-do app',
-  objective: 'Create a working to-do list that can add items, mark them done, and delete them.',
-  steps: [
-    { done: true,  text: 'Create an input field and an Add button' },
-    { done: true,  text: 'Capture the input value with JavaScript' },
-    { done: false, text: 'Add the new item to the list on click'   },
-    { done: false, text: 'Add a delete button to each item'        },
-    { done: false, text: 'Mark items complete by clicking them'    },
-  ],
-  hint: "Try using document.createElement('li') to make new list items dynamically.",
-  xp: 100,
+// Types
+interface File {
+  id: string;
+  name: string;
+  language: string;
+  content: string;
 }
 
-const LANGUAGES = ['javascript','typescript','python','html','css','json']
+// File icon mapping
+const getFileIcon = (filename: string) => {
+  const ext = filename.split('.').pop()?.toLowerCase();
+  const icons: Record<string, JSX.Element> = {
+    js: <FileCodeIcon size={16} className="text-yellow-400" />,
+    ts: <FileCodeIcon size={16} className="text-blue-400" />,
+    jsx: <FileCodeIcon size={16} className="text-cyan-400" />,
+    tsx: <FileCodeIcon size={16} className="text-blue-400" />,
+    html: <FileTypeIcon size={16} className="text-orange-400" />,
+    css: <FileTypeIcon size={16} className="text-blue-300" />,
+    json: <FileJsonIcon size={16} className="text-green-400" />,
+    py: <FileCodeIcon size={16} className="text-blue-500" />,
+    rs: <FileCodeIcon size={16} className="text-orange-500" />,
+    go: <FileCodeIcon size={16} className="text-cyan-500" />,
+  };
+  return icons[ext || ''] || <FileTextIcon size={16} className="text-gray-400" />;
+};
 
-const DEFAULT_CODE: Record<string,string> = {
-  javascript: `// Lesson 3 — Build a to-do app
-// Complete the steps in the panel on the left
-// Ask Kodi for a hint if you get stuck!
-
-const input  = document.querySelector('#todo-input')
-const button = document.querySelector('#add-btn')
-const list   = document.querySelector('#todo-list')
-
-button.addEventListener('click', () => {
-  const text = input.value.trim()
-  if (!text) return
-
-  // TODO: Create a new list item and add it to the list
-  // Hint: use document.createElement('li')
-
-  input.value = ''
-})
-`,
-  typescript: `// TypeScript starter
-const greet = (name: string): string => {
-  return \`Hello, \${name}!\`
-}
-console.log(greet("developer"))
-`,
-  python: `# Python starter
-def greet(name: str) -> str:
-    return f"Hello, {name}!"
-
-print(greet("world"))
-`,
-  html: `<!DOCTYPE html>
+const DEFAULT_FILES: File[] = [
+  { 
+    id: '1', 
+    name: 'index.html', 
+    language: 'html', 
+    content: `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <title>My To-Do App</title>
-  <style>
-    body { font-family: sans-serif; max-width: 480px; margin: 2rem auto; background: #111; color: #f0f0f8; }
-    h1   { color: #c6f135; }
-    input, button { padding: 8px 14px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.1); background: rgba(255,255,255,0.05); color: white; }
-    button { background: #c6f135; color: #080810; font-weight: 700; cursor: pointer; margin-left: 8px; }
-    li   { padding: 8px 0; border-bottom: 1px solid rgba(255,255,255,0.07); cursor: pointer; }
-    li.done { text-decoration: line-through; opacity: 0.4; }
-  </style>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>My App</title>
+  <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <h1>My To-Do App ✅</h1>
-  <div>
-    <input id="todo-input" type="text" placeholder="Add a task..." />
-    <button id="add-btn">Add</button>
+  <div class="container">
+    <h1>Hello, World!</h1>
+    <p>Start editing to see changes.</p>
   </div>
-  <ul id="todo-list"></ul>
-
-  <script src="app.js"></script>
+  <script src="script.js"></script>
 </body>
-</html>
-`,
-  css: `/* Your CSS here */
-body {
+</html>` 
+  },
+  { 
+    id: '2', 
+    name: 'style.css', 
+    language: 'css', 
+    content: `* {
   margin: 0;
-  padding: 2rem;
-  background: #080810;
-  color: #f0f0f8;
-  font-family: sans-serif;
-}
-h1 { color: #c6f135; }
-`,
-  json: `{
-  "name": "my-project",
-  "version": "1.0.0"
-}
-`,
+  padding: 0;
+  box-sizing: border-box;
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// XP TOAST — shown after lesson completion
-// ─────────────────────────────────────────────────────────────────────────────
-function XPToast({ xp, onClose }: { xp: number; onClose: () => void }) {
-  useEffect(() => { const t = setTimeout(onClose, 4000); return () => clearTimeout(t) }, [onClose])
-  return (
-    <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 bg-lime text-bg rounded-2xl px-6 py-4 flex items-center gap-4 shadow-[0_0_40px_rgba(198,241,53,0.4)] animate-bounce">
-      <div className="text-3xl">🏆</div>
-      <div>
-        <div className="font-syne font-extrabold text-lg">+{xp} XP earned!</div>
-        <div className="font-mono text-xs text-bg/70">Lesson complete — ready to share?</div>
-      </div>
-    </div>
-  )
+body {
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// SHARE MODAL — the "share" step after completing a lesson
-// ─────────────────────────────────────────────────────────────────────────────
-function ShareModal({ projectName, onClose }: { projectName: string; onClose: () => void }) {
-  const [shared, setShared] = useState(false)
-  const [msg, setMsg] = useState(`Just finished Lesson 3 and built my first to-do app! 🎉 #vibecode`)
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
-      <div className="bg-card border border-white/[0.1] rounded-2xl p-6 w-full max-w-md shadow-[0_0_60px_rgba(0,0,0,0.6)]">
-        {!shared ? (
-          <>
-            <div className="text-4xl mb-3">🎉</div>
-            <h3 className="font-syne font-extrabold text-2xl tracking-tight mb-1">Nice work!</h3>
-            <p className="font-mono text-sm text-muted2 mb-5">
-              You just finished <strong className="text-white">Lesson 3</strong> and built a real to-do app. Share it with the community — someone out there is exactly where you were last week.
-            </p>
-            <textarea value={msg} onChange={e => setMsg(e.target.value)} rows={3}
-              className="w-full bg-white/[0.04] border border-white/[0.07] rounded-xl px-4 py-3 font-mono text-sm text-white outline-none focus:border-lime/30 resize-none mb-4" />
-            <div className="flex gap-3">
-              <button onClick={() => setShared(true)}
-                className="flex-1 bg-lime text-bg font-syne font-extrabold py-2.5 rounded-full hover:shadow-[0_0_20px_rgba(198,241,53,0.25)] transition-all">
-                Share to community →
-              </button>
-              <button onClick={onClose}
-                className="border border-white/[0.1] text-muted font-mono text-sm px-5 py-2.5 rounded-full hover:border-white/20 hover:text-white transition-all">
-                Skip
-              </button>
-            </div>
-          </>
-        ) : (
-          <div className="text-center py-4">
-            <div className="text-5xl mb-4">🚀</div>
-            <div className="font-syne font-extrabold text-2xl tracking-tight mb-2">Posted!</div>
-            <p className="font-mono text-sm text-muted2 mb-6">Your win is live in the community feed. Go celebrate with everyone.</p>
-            <button onClick={onClose}
-              className="bg-lime text-bg font-syne font-extrabold px-8 py-2.5 rounded-full hover:shadow-[0_0_20px_rgba(198,241,53,0.25)] transition-all">
-              Back to building →
-            </button>
-          </div>
-        )}
-      </div>
-    </div>
-  )
+.container {
+  background: white;
+  padding: 3rem;
+  border-radius: 1rem;
+  box-shadow: 0 20px 60px rgba(0,0,0,0.3);
+  text-align: center;
 }
+
+h1 {
+  color: #333;
+  margin-bottom: 1rem;
+  font-size: 2.5rem;
+}
+
+p {
+  color: #666;
+  font-size: 1.125rem;
+}` 
+  },
+  { 
+    id: '3', 
+    name: 'script.js', 
+    language: 'javascript', 
+    content: `// Welcome to VibeCode!
+console.log('Hello from VibeCode!');
+
+// Try editing this file and click Run
+document.querySelector('h1').addEventListener('click', () => {
+  alert('You clicked the heading!');
+});` 
+  },
+];
+
+const LANGUAGES = [
+  { id: 'javascript', name: 'JavaScript' },
+  { id: 'typescript', name: 'TypeScript' },
+  { id: 'html', name: 'HTML' },
+  { id: 'css', name: 'CSS' },
+  { id: 'python', name: 'Python' },
+  { id: 'rust', name: 'Rust' },
+  { id: 'go', name: 'Go' },
+];
 
 export default function EditorLayout() {
-  const {
-    files, activeFile, language, fontSize,
-    updateFile, setActiveFile, setLanguage, addFile,
-    isRunning, output, setRunning, setOutput,
-  } = useEditorStore()
-
-  const [showKodi,    setShowKodi]    = useState(false) // Kodi is OFF by default — it's a helper, not the focus
-  const [showOutput,  setShowOutput]  = useState(false)
-  const [showLesson,  setShowLesson]  = useState(true)  // Lesson panel is ON by default
-  const [showXPToast, setShowXPToast] = useState(false)
-  const [showShare,   setShowShare]   = useState(false)
-  const [newFile,     setNewFile]     = useState('')
-  const [addingFile,  setAddingFile]  = useState(false)
-
-  const activeFileObj = files.find(f => f.name === activeFile)
-  const code = activeFileObj?.content || ''
-
-  const handleCodeChange = useCallback((val: string | undefined) => {
-    updateFile(activeFile, val || '')
-  }, [activeFile, updateFile])
-
-  const runCode = () => {
-    setRunning(true)
-    setShowOutput(true)
-    setOutput('')
-    try {
-      const logs: string[] = []
-      const orig = console.log
-      console.log = (...args) => logs.push(args.map(String).join(' '))
-      if (language === 'html') {
-        setOutput('__HTML_PREVIEW__')
-      } else if (language === 'javascript' || language === 'typescript') {
-        // eslint-disable-next-line no-new-func
-        new Function(code)()
-        setOutput(logs.join('\n') || '✓ Ran successfully — no output')
-      } else {
-        setOutput(`ℹ️ ${LANGUAGE_NAMES[language] || language} — run in your terminal`)
-      }
-      console.log = orig
-    } catch (e: any) {
-      setOutput(`❌ ${e.message}`)
-    } finally {
-      setRunning(false)
+  const router = useRouter();
+  const { xp, addXP } = useUserStore();
+  
+  // File management
+  const [files, setFiles] = useState<File[]>(DEFAULT_FILES);
+  const [activeFileId, setActiveFileId] = useState<string>('1');
+  const [showSidebar, setShowSidebar] = useState(true);
+  
+  // Editor settings
+  const [theme, setTheme] = useState<'vs-dark' | 'light'>('vs-dark');
+  const [fontSize, setFontSize] = useState(14);
+  const [wordWrap, setWordWrap] = useState(true);
+  
+  // Layout
+  const [showPreview, setShowPreview] = useState(true);
+  const [showOutput, setShowOutput] = useState(false);
+  const [showKodi, setShowKodi] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  
+  // Output
+  const [consoleLogs, setConsoleLogs] = useState<string[]>([]);
+  
+  // Vibe Check
+  const { currentVibe, sessionDuration, stuckDuration, history, recordKeystroke } = useVibeTracking();
+  const [showVibeMessage, setShowVibeMessage] = useState(false);
+  const [vibeMessage, setVibeMessage] = useState('');
+  const [showVibePanel, setShowVibePanel] = useState(false);
+  const [showHumanHelp, setShowHumanHelp] = useState(false);
+  const [keystrokeCount, setKeystrokeCount] = useState(0);
+  
+  // Kodi
+  const [kodiMessage, setKodiMessage] = useState('');
+  const [kodiInput, setKodiInput] = useState('');
+  
+  // Track previous content for backspace detection
+  const prevContentRef = useRef<string>(DEFAULT_FILES[0].content);
+  
+  // Refs
+  const previewRef = useRef<HTMLIFrameElement>(null);
+  
+  const activeFile = files.find(f => f.id === activeFileId) || files[0];
+  
+  // Show vibe messages
+  useEffect(() => {
+    if (currentVibe !== 'thinking' && currentVibe !== 'flow') {
+      const msg = getVibeResponse(currentVibe);
+      setVibeMessage(msg);
+      setShowVibeMessage(true);
+      const timer = setTimeout(() => setShowVibeMessage(false), 6000);
+      return () => clearTimeout(timer);
     }
-  }
-
-  const markLessonDone = () => {
-    setShowXPToast(true)
-    setTimeout(() => {
-      setShowXPToast(false)
-      setShowShare(true)
-    }, 2500)
-  }
-
-  const createFile = () => {
-    if (!newFile.trim()) return
-    const name = newFile.includes('.') ? newFile : `${newFile}.js`
-    addFile({ name, content: DEFAULT_CODE[language] || '// start here\n', language })
-    setNewFile('')
-    setAddingFile(false)
-  }
-
-  const switchLang = (lang: string) => {
-    setLanguage(lang)
-    updateFile(activeFile, DEFAULT_CODE[lang] || '')
-  }
-
+  }, [currentVibe]);
+  
+  // Update preview when files change
+  useEffect(() => {
+    if (activeFile.language === 'html' && previewRef.current) {
+      const htmlFile = files.find(f => f.name === 'index.html');
+      if (htmlFile) {
+        previewRef.current.srcdoc = htmlFile.content;
+      }
+    }
+  }, [files, activeFile]);
+  
+  // Handle fullscreen change from browser
+  useEffect(() => {
+    const handleFullscreenChange = () => {
+      setIsFullscreen(!!document.fullscreenElement);
+    };
+    document.addEventListener('fullscreenchange', handleFullscreenChange);
+    return () => document.removeEventListener('fullscreenchange', handleFullscreenChange);
+  }, []);
+  
+  // Auto-show human help when stuck too long
+  useEffect(() => {
+    if (stuckDuration > 10 && !showHumanHelp && (currentVibe === 'stuck' || currentVibe === 'frustrated')) {
+      setShowHumanHelp(true);
+    }
+  }, [stuckDuration, showHumanHelp, currentVibe]);
+  
+  const handleCodeChange = (value: string | undefined) => {
+    if (!value) return;
+    
+    // Detect backspace
+    const isBackspace = value.length < prevContentRef.current.length;
+    
+    // Update file content
+    setFiles(prev => prev.map(f => 
+      f.id === activeFileId ? { ...f, content: value } : f
+    ));
+    
+    // Track for vibe detection
+    recordKeystroke(isBackspace, false);
+    setKeystrokeCount(prev => prev + 1);
+    
+    // Update ref
+    prevContentRef.current = value;
+  };
+  
+  const toggleFullscreen = () => {
+    if (!document.fullscreenElement) {
+      document.documentElement.requestFullscreen().catch(err => {
+        console.log('Fullscreen not supported');
+      });
+    } else {
+      document.exitFullscreen();
+    }
+  };
+  
+  const runCode = () => {
+    setShowOutput(true);
+    setConsoleLogs([]);
+    
+    if (activeFile.language === 'javascript') {
+      try {
+        const logs: string[] = [];
+        const mockConsole = {
+          log: (...args: any[]) => {
+            const msg = args.map(a => typeof a === 'object' ? JSON.stringify(a) : String(a)).join(' ');
+            logs.push(msg);
+            setConsoleLogs(prev => [...prev, msg]);
+          },
+          error: (...args: any[]) => {
+            const msg = `[Error] ${args.join(' ')}`;
+            logs.push(msg);
+            setConsoleLogs(prev => [...prev, msg]);
+          },
+          warn: (...args: any[]) => {
+            const msg = `[Warn] ${args.join(' ')}`;
+            logs.push(msg);
+            setConsoleLogs(prev => [...prev, msg]);
+          },
+        };
+        
+        // eslint-disable-next-line no-new-func
+        const fn = new Function('console', activeFile.content);
+        fn(mockConsole);
+        
+        addXP(5);
+      } catch (err: any) {
+        setConsoleLogs(prev => [...prev, `✗ Error: ${err.message}`]);
+      }
+    } else {
+      setConsoleLogs([`✓ ${activeFile.language.toUpperCase()} file validated`]);
+    }
+  };
+  
+  const addNewFile = () => {
+    const name = prompt('File name (e.g., app.js):');
+    if (name) {
+      const id = Date.now().toString();
+      const ext = name.split('.').pop() || 'txt';
+      const langMap: Record<string, string> = {
+        js: 'javascript', ts: 'typescript', jsx: 'javascript', tsx: 'typescript',
+        html: 'html', css: 'css', json: 'json', py: 'python', rs: 'rust', go: 'go',
+      };
+      const newFile = { 
+        id, 
+        name, 
+        language: langMap[ext] || 'plaintext', 
+        content: '' 
+      };
+      setFiles([...files, newFile]);
+      setActiveFileId(id);
+      prevContentRef.current = '';
+    }
+  };
+  
+  const deleteFile = (id: string) => {
+    if (files.length <= 1) return;
+    const newFiles = files.filter(f => f.id !== id);
+    setFiles(newFiles);
+    if (activeFileId === id) {
+      setActiveFileId(newFiles[0].id);
+      prevContentRef.current = newFiles[0].content;
+    }
+  };
+  
+  // Update prevContentRef when switching files
+  useEffect(() => {
+    prevContentRef.current = activeFile.content;
+  }, [activeFileId, activeFile.content]);
+  
   return (
-    <div className="h-screen bg-bg flex flex-col overflow-hidden">
-
-      {/* ── TOPBAR ─────────────────────────────────────────────────────────── */}
-      <div className="h-12 border-b border-white/[0.07] bg-surface flex items-center px-4 gap-3 flex-shrink-0">
-        {/* Back to dashboard */}
-        <Link href="/dashboard" className="font-syne font-extrabold text-base tracking-tight mr-1 hover:text-lime transition-colors">
-          vibe<span className="text-lime">code</span>
-        </Link>
-
-        <div className="w-px h-4 bg-white/[0.1]" />
-
-        {/* Language */}
-        <select value={language} onChange={e => switchLang(e.target.value)}
-          className="bg-white/[0.04] border border-white/[0.07] text-white font-mono text-xs px-3 py-1.5 rounded-lg outline-none hover:border-white/20 cursor-pointer transition-all">
-          {LANGUAGES.map(l => <option key={l} value={l} className="bg-surface">{LANGUAGE_NAMES[l] || l}</option>)}
-        </select>
-
-        {/* Run */}
-        <button onClick={runCode} disabled={isRunning}
-          className="flex items-center gap-1.5 bg-lime text-bg font-mono font-bold text-xs px-4 py-1.5 rounded-lg hover:shadow-[0_0_15px_rgba(198,241,53,0.25)] disabled:opacity-50 transition-all">
-          {isRunning
-            ? <><span className="w-3 h-3 border-2 border-bg border-t-transparent rounded-full animate-spin" /> Running...</>
-            : <>▶ Run</>}
-        </button>
-
-        <div className="flex-1" />
-
-        {/* Toolbar toggles */}
-        <div className="flex items-center gap-2">
-          {/* Lesson panel toggle */}
-          <button onClick={() => setShowLesson(s => !s)}
-            className={`font-mono text-xs px-3 py-1.5 rounded-lg border transition-all ${showLesson ? 'border-lime/30 bg-lime/10 text-lime' : 'border-white/[0.07] text-muted hover:text-white hover:border-white/20'}`}>
-            📋 Lesson
+    <div className={cn(
+      "flex flex-col bg-[#0d0d0d] overflow-hidden",
+      isFullscreen ? "fixed inset-0 z-50" : "h-screen"
+    )}>
+      
+      {/* Header */}
+      <header className="h-12 bg-[#1a1a1a] border-b border-white/5 flex items-center justify-between px-4 flex-shrink-0">
+        <div className="flex items-center gap-3">
+          <button 
+            onClick={() => router.push('/dashboard')}
+            className="font-syne font-bold text-lg hover:text-lime transition-colors"
+          >
+            vibe<span className="text-lime">code</span>
           </button>
-
-          {/* Output toggle */}
-          <button onClick={() => setShowOutput(s => !s)}
-            className={`font-mono text-xs px-3 py-1.5 rounded-lg border transition-all ${showOutput ? 'border-lime/30 bg-lime/10 text-lime' : 'border-white/[0.07] text-muted hover:text-white hover:border-white/20'}`}>
-            Output
+          
+          <div className="h-5 w-px bg-white/10 mx-1" />
+          
+          <button 
+            onClick={() => setShowSidebar(!showSidebar)}
+            className={cn(
+              "p-2 rounded-lg transition-colors",
+              showSidebar ? "bg-white/10 text-white" : "text-muted hover:bg-white/5"
+            )}
+            title="Toggle sidebar"
+          >
+            <MenuIcon size={18} />
           </button>
-
-          {/* Kodi — clearly secondary, a helper you can summon */}
-          <button onClick={() => setShowKodi(s => !s)}
-            className={`flex items-center gap-1.5 font-mono text-xs px-3 py-1.5 rounded-lg border transition-all ${showKodi ? 'border-lime/30 bg-lime/10 text-lime' : 'border-white/[0.07] text-muted hover:text-white hover:border-white/20'}`}>
-            🤖 Ask Kodi
-          </button>
-
-          {/* Deploy */}
-          <button className="font-mono text-xs px-3 py-1.5 rounded-lg border border-white/[0.07] text-muted hover:text-white hover:border-white/20 transition-all">
-            🚀 Deploy
-          </button>
-        </div>
-      </div>
-
-      {/* ── EDITOR BODY ────────────────────────────────────────────────────── */}
-      <div className="flex-1 flex overflow-hidden">
-
-        {/* Lesson panel — left side when visible */}
-        {showLesson && (
-          <div className="w-64 flex-shrink-0 border-r border-white/[0.07] bg-surface flex flex-col overflow-y-auto">
-            <div className="p-4 border-b border-white/[0.07]">
-              <div className="font-mono text-xs text-lime uppercase tracking-widest mb-1">
-                Lesson {CURRENT_LESSON.n}
-              </div>
-              <div className="font-syne font-extrabold text-base leading-tight">{CURRENT_LESSON.title}</div>
-            </div>
-
-            {/* Objective */}
-            <div className="p-4 border-b border-white/[0.07]">
-              <div className="font-mono text-xs text-muted uppercase tracking-wider mb-2">Objective</div>
-              <p className="font-mono text-xs text-muted2 leading-relaxed">{CURRENT_LESSON.objective}</p>
-            </div>
-
-            {/* Steps — locked progression */}
-            <div className="p-4 border-b border-white/[0.07]">
-              <div className="font-mono text-xs text-muted uppercase tracking-wider mb-3">Steps</div>
-              <div className="space-y-2.5">
-                {CURRENT_LESSON.steps.map((step, i) => (
-                  <div key={i} className={`flex items-start gap-2.5 ${step.done ? 'opacity-60' : ''}`}>
-                    <div className={`w-5 h-5 rounded-full flex-shrink-0 flex items-center justify-center text-xs mt-0.5 ${
-                      step.done ? 'bg-lime text-bg' : 'bg-white/[0.06] border border-white/[0.15] text-muted'
-                    }`}>
-                      {step.done ? '✓' : i + 1}
-                    </div>
-                    <div className={`font-mono text-xs leading-relaxed ${step.done ? 'line-through text-muted' : 'text-muted2'}`}>
-                      {step.text}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            {/* Hint */}
-            <div className="p-4 border-b border-white/[0.07]">
-              <div className="font-mono text-xs text-muted uppercase tracking-wider mb-2">💡 Hint</div>
-              <p className="font-mono text-xs text-muted2 leading-relaxed">{CURRENT_LESSON.hint}</p>
-              <button onClick={() => setShowKodi(true)}
-                className="mt-3 font-mono text-xs text-lime hover:underline">
-                Ask Kodi for more help →
-              </button>
-            </div>
-
-            {/* XP + complete button */}
-            <div className="p-4 mt-auto">
-              <div className="font-mono text-xs text-muted text-center mb-3">+{CURRENT_LESSON.xp} XP on completion</div>
-              <button onClick={markLessonDone}
-                className="w-full bg-lime text-bg font-syne font-extrabold py-2.5 rounded-xl hover:shadow-[0_0_20px_rgba(198,241,53,0.25)] transition-all">
-                Mark as done ✓
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* File tree */}
-        <div className="w-40 flex-shrink-0 border-r border-white/[0.07] bg-surface/80 flex flex-col">
-          <div className="flex items-center justify-between px-3 py-2 border-b border-white/[0.07]">
-            <span className="font-mono text-xs text-muted uppercase tracking-widest">Files</span>
-            <button onClick={() => setAddingFile(s => !s)} className="text-muted hover:text-lime transition-colors font-mono text-sm">+</button>
-          </div>
-          {addingFile && (
-            <div className="px-2 py-1.5 border-b border-white/[0.07]">
-              <input autoFocus value={newFile} onChange={e => setNewFile(e.target.value)}
-                onKeyDown={e => { if (e.key === 'Enter') createFile(); if (e.key === 'Escape') setAddingFile(false) }}
-                placeholder="file.js"
-                className="w-full bg-white/[0.06] border border-lime/30 rounded px-2 py-1 font-mono text-xs text-white outline-none placeholder:text-muted" />
-            </div>
+          
+          <span className="font-mono text-sm text-muted px-2">
+            {activeFile.name}
+          </span>
+          
+          {activeFile.language && (
+            <span className="text-xs px-2 py-0.5 bg-white/5 rounded text-muted2">
+              {activeFile.language}
+            </span>
           )}
-          <div className="flex-1 overflow-y-auto py-1">
-            {files.map(f => (
-              <button key={f.name} onClick={() => setActiveFile(f.name)}
-                className={`w-full text-left px-3 py-1.5 font-mono text-xs flex items-center gap-2 transition-all ${
-                  activeFile === f.name
-                    ? 'bg-lime/10 text-lime border-r-2 border-lime'
-                    : 'text-muted hover:text-white hover:bg-white/[0.04]'
-                }`}>
-                <span className="truncate">{f.name}</span>
-              </button>
-            ))}
+        </div>
+        
+        <div className="flex items-center gap-2">
+          {/* Typing Visualizer */}
+          <TypingVisualizer keystrokeCount={keystrokeCount} currentVibe={currentVibe} />
+          
+          {/* Vibe History Toggle */}
+          <button
+            onClick={() => setShowVibePanel(!showVibePanel)}
+            className={cn(
+              "p-2 rounded-lg transition-colors",
+              showVibePanel ? "bg-lime/20 text-lime" : "text-muted hover:bg-white/5"
+            )}
+            title="Vibe history"
+          >
+            <BarChart3Icon size={18} />
+          </button>
+          
+          {/* Vibe Meter with actions */}
+          <VibeMeter 
+            currentVibe={currentVibe} 
+            sessionDuration={sessionDuration}
+            onAction={(prompt) => {
+              setShowKodi(true);
+              setKodiMessage(prompt);
+            }}
+          />
+          
+          {/* Human Help Button (shows when stuck) */}
+          {(currentVibe === 'stuck' || currentVibe === 'frustrated') && (
+            <button
+              onClick={() => setShowHumanHelp(true)}
+              className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-pink-vc/20 text-pink-vc text-sm font-medium animate-pulse"
+            >
+              <UsersIcon size={16} />
+              <span className="hidden sm:inline">Get help</span>
+            </button>
+          )}
+          
+          <div className="h-5 w-px bg-white/10 mx-1" />
+          
+          {/* Preview Toggle */}
+          <button
+            onClick={() => setShowPreview(!showPreview)}
+            className={cn(
+              "flex items-center gap-2 px-3 py-1.5 rounded-lg text-sm font-medium transition-colors",
+              showPreview ? "bg-lime/10 text-lime" : "text-muted hover:bg-white/5"
+            )}
+          >
+            <EyeIcon size={16} />
+            <span className="hidden sm:inline">Preview</span>
+          </button>
+          
+          {/* Theme Toggle */}
+          <button
+            onClick={() => setTheme(theme === 'vs-dark' ? 'light' : 'vs-dark')}
+            className="p-2 text-muted hover:bg-white/5 rounded-lg transition-colors"
+            title="Toggle theme"
+          >
+            {theme === 'vs-dark' ? <SunIcon size={18} /> : <MoonIcon size={18} />}
+          </button>
+          
+          {/* Run Button */}
+          <button
+            onClick={runCode}
+            className="flex items-center gap-2 bg-lime text-[#0d0d0d] px-4 py-1.5 rounded-lg font-semibold text-sm hover:shadow-[0_0_20px_rgba(198,241,53,0.4)] transition-all active:scale-95"
+          >
+            <PlayIcon size={16} fill="currentColor" />
+            <span>Run</span>
+          </button>
+          
+          {/* Kodi Toggle */}
+          <button
+            onClick={() => setShowKodi(!showKodi)}
+            className={cn(
+              "flex items-center gap-2 px-3 py-1.5 rounded-lg text-sm font-medium transition-colors",
+              showKodi ? "bg-blue-500/20 text-blue-400 border border-blue-500/30" : "text-muted hover:bg-white/5"
+            )}
+          >
+            <MessageSquareIcon size={16} />
+            <span className="hidden sm:inline">Kodi</span>
+          </button>
+          
+          {/* Fullscreen */}
+          <button
+            onClick={toggleFullscreen}
+            className="p-2 text-muted hover:bg-white/5 rounded-lg transition-colors"
+            title="Fullscreen"
+          >
+            {isFullscreen ? <Minimize2Icon size={18} /> : <Maximize2Icon size={18} />}
+          </button>
+        </div>
+      </header>
+      
+      {/* Vibe Toast */}
+      {showVibeMessage && (
+        <div className="absolute top-14 left-1/2 -translate-x-1/2 z-50 animate-in fade-in slide-in-from-top-2">
+          <div className="bg-[#1a1a1a] border border-white/10 rounded-xl px-5 py-3 shadow-2xl flex items-center gap-3 max-w-md">
+            <span className="text-2xl">
+              {currentVibe === 'frustrated' && '💙'}
+              {currentVibe === 'stuck' && '🤝'}
+              {currentVibe === 'breakthrough' && '🎉'}
+              {currentVibe === 'tired' && '☕'}
+            </span>
+            <p className="text-sm text-white/90">{vibeMessage}</p>
+            <button 
+              onClick={() => setShowVibeMessage(false)}
+              className="ml-2 text-muted hover:text-white"
+            >
+              <XIcon size={16} />
+            </button>
           </div>
         </div>
-
-        {/* Editor + Output */}
-        <div className="flex-1 flex flex-col overflow-hidden">
-          {/* Tabs row */}
-          <div className="flex border-b border-white/[0.07] bg-surface/50 overflow-x-auto flex-shrink-0">
-            {files.map(f => (
-              <button key={f.name} onClick={() => setActiveFile(f.name)}
-                className={`flex items-center px-4 py-2 font-mono text-xs border-r border-white/[0.07] whitespace-nowrap flex-shrink-0 transition-all ${
-                  activeFile === f.name
-                    ? 'bg-bg text-white border-b-2 border-b-lime'
-                    : 'text-muted hover:text-white hover:bg-white/[0.03]'
-                }`}>
-                {f.name}
+      )}
+      
+      {/* Vibe History Panel */}
+      {showVibePanel && (
+        <div className="absolute top-14 right-4 w-80 bg-[#1a1a1a] border border-white/10 rounded-2xl shadow-2xl p-4 z-50">
+          <div className="flex items-center justify-between mb-4">
+            <h3 className="font-bold text-sm">Your Coding Session</h3>
+            <button onClick={() => setShowVibePanel(false)}>
+              <XIcon size={16} className="text-muted" />
+            </button>
+          </div>
+          <VibeHistory history={history} />
+        </div>
+      )}
+      
+      {/* Human Help Modal */}
+      <HumanHelpModal
+        isOpen={showHumanHelp}
+        onClose={() => setShowHumanHelp(false)}
+        currentVibe={currentVibe}
+        stuckDuration={stuckDuration}
+      />
+      
+      {/* Main Content */}
+      <div className="flex-1 flex overflow-hidden">
+        
+        {/* Sidebar */}
+        {showSidebar && (
+          <aside className="w-64 bg-[#141414] border-r border-white/5 flex flex-col">
+            <div className="p-3 border-b border-white/5 flex items-center justify-between">
+              <span className="font-semibold text-sm text-white/90">Explorer</span>
+              <div className="flex gap-1">
+                <button 
+                  onClick={addNewFile}
+                  className="p-1.5 hover:bg-white/5 rounded text-muted hover:text-white transition-colors"
+                  title="New file"
+                >
+                  +
+                </button>
+              </div>
+            </div>
+            
+            <div className="flex-1 overflow-y-auto py-2">
+              {files.map(file => (
+                <div
+                  key={file.id}
+                  className={cn(
+                    "group flex items-center gap-2 px-3 py-2 mx-2 rounded-lg text-sm cursor-pointer transition-all",
+                    activeFileId === file.id
+                      ? "bg-white/10 text-white"
+                      : "text-muted hover:bg-white/5 hover:text-white/80"
+                  )}
+                  onClick={() => setActiveFileId(file.id)}
+                >
+                  {getFileIcon(file.name)}
+                  <span className="flex-1 truncate font-mono text-xs">{file.name}</span>
+                  
+                  {activeFileId === file.id && files.length > 1 && (
+                    <button
+                      onClick={(e) => { e.stopPropagation(); deleteFile(file.id); }}
+                      className="opacity-0 group-hover:opacity-100 p-1 hover:bg-red-500/20 rounded text-red-400 transition-all"
+                    >
+                      <XIcon size={12} />
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+            
+            {/* Settings */}
+            <div className="p-3 border-t border-white/5 space-y-3">
+              <div className="flex items-center justify-between">
+                <span className="text-xs text-muted">Font size</span>
+                <input
+                  type="range"
+                  min="12"
+                  max="20"
+                  value={fontSize}
+                  onChange={(e) => setFontSize(Number(e.target.value))}
+                  className="w-20 accent-lime"
+                />
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-xs text-muted">Word wrap</span>
+                <button
+                  onClick={() => setWordWrap(!wordWrap)}
+                  className={cn(
+                    "w-10 h-5 rounded-full transition-colors relative",
+                    wordWrap ? "bg-lime" : "bg-white/20"
+                  )}
+                >
+                  <div className={cn(
+                    "absolute top-0.5 w-4 h-4 bg-white rounded-full transition-all",
+                    wordWrap ? "left-5" : "left-0.5"
+                  )} />
+                </button>
+              </div>
+            </div>
+          </aside>
+        )}
+        
+        {/* Editor Area */}
+        <div className="flex-1 flex flex-col min-w-0">
+          {/* Tabs */}
+          <div className="flex bg-[#1a1a1a] border-b border-white/5 overflow-x-auto">
+            {files.map(file => (
+              <button
+                key={file.id}
+                onClick={() => setActiveFileId(file.id)}
+                className={cn(
+                  "flex items-center gap-2 px-4 py-2.5 text-sm border-r border-white/5 min-w-fit transition-colors",
+                  activeFileId === file.id
+                    ? "bg-[#0d0d0d] text-white border-t-2 border-t-lime"
+                    : "text-muted hover:bg-white/5 hover:text-white/80"
+                )}
+              >
+                {getFileIcon(file.name)}
+                <span className="font-mono text-xs">{file.name}</span>
               </button>
             ))}
           </div>
-
-          {/* Monaco */}
-          <div className={`overflow-hidden ${showOutput ? 'flex-[3]' : 'flex-1'}`}>
-            <MonacoEditor
-              height="100%"
-              language={activeFileObj?.language || language}
-              value={code}
-              onChange={handleCodeChange}
-              theme="vs-dark"
-              options={{
-                fontSize,
-                fontFamily: "'DM Mono', 'Fira Code', monospace",
-                fontLigatures: true,
-                minimap: { enabled: false },
-                scrollBeyondLastLine: false,
-                lineNumbers: 'on',
-                renderLineHighlight: 'line',
-                bracketPairColorization: { enabled: true },
-                autoClosingBrackets: 'always',
-                autoClosingQuotes: 'always',
-                tabSize: 2,
-                wordWrap: 'on',
-                padding: { top: 16, bottom: 16 },
-                cursorBlinking: 'smooth',
-                smoothScrolling: true,
-                contextmenu: false,
-              }}
-            />
-          </div>
-
-          {/* Output panel */}
-          {showOutput && (
-            <div className="flex-[2] border-t border-white/[0.07] bg-surface/80 flex flex-col min-h-0">
-              <div className="flex items-center justify-between px-4 py-2 border-b border-white/[0.07] flex-shrink-0">
-                <span className="font-mono text-xs text-muted uppercase tracking-widest">Output</span>
-                <button onClick={() => { setOutput(''); setShowOutput(false) }} className="font-mono text-xs text-muted hover:text-white transition-colors">✕ Clear</button>
+          
+          {/* Editor + Preview Split */}
+          <div className="flex-1 flex overflow-hidden">
+            {/* Code Editor */}
+            <div className={cn(
+              "flex-1 min-w-0",
+              showPreview && activeFile.language === 'html' && "flex-[0.6]"
+            )}>
+              <Editor
+                height="100%"
+                language={activeFile.language}
+                value={activeFile.content}
+                theme={theme}
+                onChange={handleCodeChange}
+                options={{
+                  fontSize,
+                  wordWrap: wordWrap ? 'on' : 'off',
+                  minimap: { enabled: false },
+                  scrollBeyondLastLine: false,
+                  automaticLayout: true,
+                  padding: { top: 16, bottom: 16 },
+                  lineNumbers: 'on',
+                  renderLineHighlight: 'all',
+                  selectOnLineNumbers: true,
+                  cursorBlinking: 'smooth',
+                  cursorSmoothCaretAnimation: 'on',
+                  smoothScrolling: true,
+                }}
+              />
+            </div>
+            
+            {/* Live Preview */}
+            {showPreview && activeFile.language === 'html' && (
+              <div className="flex-[0.4] border-l border-white/5 bg-white flex flex-col">
+                <div className="px-3 py-2 bg-[#1a1a1a] border-b border-white/5 flex items-center justify-between">
+                  <span className="text-xs text-muted flex items-center gap-2">
+                    <EyeIcon size={14} />
+                    Live Preview
+                  </span>
+                  <button 
+                    onClick={() => setShowPreview(false)}
+                    className="text-muted hover:text-white"
+                  >
+                    <XIcon size={14} />
+                  </button>
+                </div>
+                <iframe
+                  ref={previewRef}
+                  className="flex-1 w-full bg-white"
+                  sandbox="allow-scripts"
+                  title="preview"
+                />
               </div>
-              <div className="flex-1 overflow-auto p-4">
-                {output === '__HTML_PREVIEW__' ? (
-                  <iframe srcDoc={code} className="w-full h-full rounded-lg border border-white/[0.07]" title="Preview" sandbox="allow-scripts" />
+            )}
+          </div>
+          
+          {/* Output Panel */}
+          {showOutput && (
+            <div className="h-48 border-t border-white/5 bg-[#0d0d0d] flex flex-col">
+              <div className="flex items-center justify-between px-4 py-2 border-b border-white/5 bg-[#141414]">
+                <div className="flex items-center gap-2">
+                  <TerminalIcon size={16} className="text-lime" />
+                  <span className="font-semibold text-sm">Console</span>
+                </div>
+                <div className="flex gap-2">
+                  <button 
+                    onClick={() => setConsoleLogs([])}
+                    className="text-xs text-muted hover:text-white px-2 py-1 rounded hover:bg-white/5"
+                  >
+                    Clear
+                  </button>
+                  <button 
+                    onClick={() => setShowOutput(false)}
+                    className="text-muted hover:text-white"
+                  >
+                    <XIcon size={16} />
+                  </button>
+                </div>
+              </div>
+              <div className="flex-1 overflow-auto p-4 font-mono text-sm">
+                {consoleLogs.length === 0 ? (
+                  <span className="text-muted italic">No output yet. Click Run to execute your code.</span>
                 ) : (
-                  <pre className={`font-mono text-sm leading-relaxed whitespace-pre-wrap ${output.startsWith('❌') ? 'text-pink-vc' : output ? 'text-lime' : 'text-muted'}`}>
-                    {output || 'Run your code to see output here...'}
-                  </pre>
+                  consoleLogs.map((log, i) => (
+                    <div key={i} className={cn(
+                      "mb-1",
+                      log.startsWith('✗') ? "text-red-400" : 
+                      log.startsWith('[Error]') ? "text-red-400" :
+                      log.startsWith('[Warn]') ? "text-yellow-400" :
+                      "text-lime"
+                    )}>
+                      <span className="text-muted mr-2">{i + 1}:</span>
+                      {log}
+                    </div>
+                  ))
                 )}
               </div>
             </div>
           )}
         </div>
-
-        {/* Kodi — on the right, hidden by default, clearly a helper tool */}
-        {showKodi && <KodiPanel width={320} />}
+        
+        {/* Kodi Panel */}
+        {showKodi && (
+          <aside className="w-80 bg-[#141414] border-l border-white/5 flex flex-col">
+            <div className="p-4 border-b border-white/5">
+              <div className="flex items-center gap-3 mb-2">
+                <div className="w-10 h-10 rounded-full bg-gradient-to-br from-blue-500 to-purple-600 flex items-center justify-center text-lg">
+                  🤖
+                </div>
+                <div>
+                  <h3 className="font-bold text-sm">Kodi</h3>
+                  <p className="text-xs text-muted flex items-center gap-1">
+                    <span className="w-1.5 h-1.5 bg-green-500 rounded-full animate-pulse" />
+                    Online
+                  </p>
+                </div>
+              </div>
+              <p className="text-xs text-muted2 leading-relaxed">
+                {currentVibe === 'frustrated' ? "I can tell this is tough. I'm here to help." :
+                 currentVibe === 'flow' ? "You're in the zone! I'll stay quiet." :
+                 currentVibe === 'stuck' ? "Take a breath. Want a hint?" :
+                 "Ask me anything about your code."}
+              </p>
+            </div>
+            
+            <div className="flex-1 overflow-y-auto p-4 space-y-4">
+              {/* Context-aware welcome */}
+              <div className="bg-white/5 rounded-xl p-3">
+                <p className="text-sm text-white/90">
+                  Hey! I'm Kodi. I see you're working on <span className="text-lime">{activeFile.language}</span>.
+                </p>
+                {currentVibe !== 'thinking' && (
+                  <p className="text-xs text-blue-400 mt-2">
+                    Vibe check: You seem <span className="font-semibold capitalize">{currentVibe}</span>.
+                  </p>
+                )}
+              </div>
+              
+              {/* Show selected action */}
+              {kodiMessage && (
+                <div className="bg-lime/10 border border-lime/20 rounded-xl p-3 animate-in fade-in">
+                  <p className="text-xs text-lime font-semibold mb-1">You asked for:</p>
+                  <p className="text-sm text-white/90">{kodiMessage}</p>
+                  <p className="text-xs text-muted mt-2 italic">
+                    (AI response here when you have credits)
+                  </p>
+                </div>
+              )}
+            </div>
+            
+            <div className="p-4 border-t border-white/5">
+              <input
+                type="text"
+                value={kodiInput}
+                onChange={(e) => setKodiInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && kodiInput.trim()) {
+                    setKodiMessage(kodiInput);
+                    setKodiInput('');
+                  }
+                }}
+                placeholder="Or type your own question..."
+                className="w-full bg-[#0d0d0d] border border-white/10 rounded-xl px-4 py-3 text-sm placeholder:text-muted focus:outline-none focus:border-lime/50 transition-colors"
+              />
+            </div>
+          </aside>
+        )}
       </div>
-
-      {/* ── XP TOAST ─────────────────────────────────────────────────────── */}
-      {showXPToast && <XPToast xp={CURRENT_LESSON.xp} onClose={() => setShowXPToast(false)} />}
-
-      {/* ── SHARE MODAL (learn → build → share flow) ─────────────────────── */}
-      {showShare && <ShareModal projectName="todo-app" onClose={() => setShowShare(false)} />}
+      
+      {/* Status Bar */}
+      <footer className="h-7 bg-[#007acc] text-white flex items-center justify-between px-3 text-xs">
+        <div className="flex items-center gap-4">
+          <span className="flex items-center gap-1.5">
+            <LayoutIcon size={12} />
+            {activeFile.language.toUpperCase()}
+          </span>
+          <span className="flex items-center gap-1.5">
+            <span className="w-1.5 h-1.5 bg-white rounded-full" />
+            Ready
+          </span>
+        </div>
+        <div className="flex items-center gap-4">
+          <span>Ln 12, Col 34</span>
+          <span>UTF-8</span>
+          <span className="flex items-center gap-1.5">
+            <span className="text-lime">⚡</span>
+            {xp} XP
+          </span>
+          <span>{sessionDuration}m</span>
+        </div>
+      </footer>
     </div>
-  )
+  );
 }
